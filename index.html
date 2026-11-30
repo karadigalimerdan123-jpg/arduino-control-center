@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arduino Control Center</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#141c31;--muted:#9aa8c7;--line:#263452;--blue:#65a7ff;--green:#36d399;--red:#fb7185}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,Arial,sans-serif;background:radial-gradient(ellipse at top,#17284b 0,#0b1020 55%);color:#eef4ff;min-height:100vh}
+main{max-width:980px;margin:auto;padding:28px 18px 48px}.top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+h1{font-size:clamp(1.6rem,4vw,2.4rem);margin:0}.sub{color:var(--muted);margin:8px 0 24px}
+.pill{border:1px solid var(--line);border-radius:999px;padding:8px 12px;color:var(--muted);font-size:.9rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+.card{background:linear-gradient(160deg,#18243d,#111a2d);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:0 12px 35px #0003}
+.card h2{font-size:1.05rem;margin:0 0 14px}.big{font-size:clamp(3rem,10vw,5.4rem);font-weight:750;letter-spacing:-.06em;margin:12px 0 2px}.unit{color:var(--muted);font-size:1rem}
+.status{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:.92rem}.dot{width:9px;height:9px;border-radius:50%;background:#64748b}.dot.on{background:var(--green);box-shadow:0 0 14px #36d39999}
+button{border:0;border-radius:12px;padding:12px 17px;background:var(--blue);color:#071326;font-weight:700;font-size:.95rem;cursor:pointer}
+button.secondary{background:#263754;color:#eaf2ff}button:disabled{opacity:.5;cursor:not-allowed}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}.hint{color:var(--muted);font-size:.88rem;line-height:1.55}
+.log{height:145px;overflow:auto;background:#080e1b;border:1px solid var(--line);border-radius:12px;padding:12px;font:12px/1.6 ui-monospace,monospace;color:#b9c9e8;white-space:pre-wrap}
+footer{color:var(--muted);font-size:.82rem;margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div><h1>Arduino Control Center</h1><div class="sub">UNO R3 · HC-SR04 Ultrasonik Mesafe Sensörü</div></div>
+    <div class="pill" id="connectionPill">● Bağlantı yok</div>
+  </div>
+  <div class="grid">
+    <section class="card">
+      <h2>Canlı mesafe</h2>
+      <div class="status"><span class="dot" id="dot"></span><span id="statusText">Arduino bağlantısı bekleniyor</span></div>
+      <div class="big" id="distance">--</div><div class="unit">santimetre (cm)</div>
+      <div class="actions">
+        <button id="connectBtn">Arduino'ya bağlan</button>
+        <button class="secondary" id="disconnectBtn" disabled>Bağlantıyı kes</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Sensör bilgisi</h2>
+      <p><b>Model:</b> HC-SR04</p>
+      <p><b>TRIG:</b> D9 &nbsp; <b>ECHO:</b> D10</p>
+      <p><b>Kontrol kartı:</b> Arduino Uno R3</p>
+      <p class="hint">Bağlandıktan sonra sensör ölçümleri otomatik olarak burada görünür. Ölçüm gelmiyorsa Arduino kodunun yüklü ve sensör kablolarının doğru olduğundan emin ol.</p>
+    </section>
+    <section class="card" style="grid-column:1/-1">
+      <h2>Canlı seri terminal</h2>
+      <div class="log" id="log">Hazır. Önce Arduino kodunu karta yükle, sonra USB ile bağlan.</div>
+      <footer>Tarayıcı: Güncel Google Chrome veya Microsoft Edge gerekir. Web Serial desteği olmayan tarayıcılarda bağlantı düğmesi çalışmaz.</footer>
+    </section>
+  </div>
+</main>
+<script>
+const connectBtn=document.querySelector('#connectBtn');
+const disconnectBtn=document.querySelector('#disconnectBtn');
+const distanceEl=document.querySelector('#distance');
+const statusText=document.querySelector('#statusText');
+const connectionPill=document.querySelector('#connectionPill');
+const dot=document.querySelector('#dot');
+const logEl=document.querySelector('#log');
+let port=null, reader=null, keepReading=false;
+function log(message){logEl.textContent+=`\\n${new Date().toLocaleTimeString()}  ${message}`;logEl.scrollTop=logEl.scrollHeight;}
+function setConnected(yes){
+  dot.classList.toggle('on',yes);
+  statusText.textContent=yes?'Arduino bağlı · Veri bekleniyor':'Arduino bağlantısı bekleniyor';
+  connectionPill.textContent=yes?'● USB bağlı':'● Bağlantı yok';
+  connectionPill.style.color=yes?'#36d399':'#9aa8c7';
+  connectBtn.disabled=yes;disconnectBtn.disabled=!yes;
+}
+async function disconnect(){
+  keepReading=false;
+  try{if(reader){await reader.cancel();reader.releaseLock();reader=null;}}catch(e){}
+  try{if(port){await port.close();}}catch(e){}
+  port=null;setConnected(false);log('Bağlantı kapatıldı.');
+}
+async function connect(){
+  if(!('serial' in navigator)){log('Bu tarayıcı Web Serial desteklemiyor. Güncel Chrome veya Edge kullan.');statusText.textContent='Tarayıcı desteklenmiyor';return;}
+  try{
+    port=await navigator.serial.requestPort();
+    await port.open({baudRate:9600});
+    setConnected(true);log('USB seri bağlantısı açıldı (9600 baud).');
+    const decoder=new TextDecoderStream();
+    const closed=port.readable.pipeTo(decoder.writable);
+    reader=decoder.readable.getReader();keepReading=true;
+    let buffer='';
+    while(keepReading){
+      const {value,done}=await reader.read();
+      if(done)break;
+      buffer+=value;
+      const lines=buffer.split(/\r?\n/);buffer=lines.pop();
+      for(const line of lines){
+        const s=line.trim();if(!s)continue;
+        log('Arduino: '+s);
+        const n=Number(s);
+        if(Number.isFinite(n)&&n>=0){distanceEl.textContent=n.toFixed(1);}
+      }
+    }
+    await closed.catch(()=>{});
+  }catch(err){log('Bağlantı hatası: '+err.message);if(port)await disconnect();else setConnected(false);}
+}
+connectBtn.addEventListener('click',connect);
+disconnectBtn.addEventListener('click',disconnect);
+window.addEventListener('beforeunload',()=>{try{reader?.cancel();}catch(e){}});
+</script>
+</body>
+</html>
